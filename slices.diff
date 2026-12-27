@@ -1,0 +1,54 @@
+--- a/pkg/scheduler/plugins/deviceshare/device_cache.go
++++ b/pkg/scheduler/plugins/deviceshare/device_cache.go
+@@ -53,7 +53,7 @@
+ 	allocateSet   map[schedulingv1alpha1.DeviceType]map[types.NamespacedName]deviceResources
+ 	// allocateSetVFs holds the VFs of each allocateSet entry, which allocateSet does not keep, so
+ 	// copyPodAllocations can return them and a rollback from that snapshot releases them.
+-	allocateSetVFs map[schedulingv1alpha1.DeviceType]map[types.NamespacedName]*VFAllocation
++	allocateSetVFs map[schedulingv1alpha1.DeviceType]map[types.NamespacedName]map[int][]apiext.VirtualFunction
+ 	deviceInfos    map[schedulingv1alpha1.DeviceType][]*schedulingv1alpha1.DeviceInfo
+ 
+ 	numaTopology               *NUMATopology
+@@ -198,11 +198,8 @@
+ 				Minor:     int32(minor),
+ 				Resources: resources.DeepCopy(),
+ 			}
+-			if podVFs != nil && podVFs.allocatedVFs[minor].Len() > 0 {
+-				allocation.Extension = &apiext.DeviceAllocationExtension{}
+-				for _, busID := range podVFs.allocatedVFs[minor].List() {
+-					allocation.Extension.VirtualFunctions = append(allocation.Extension.VirtualFunctions, apiext.VirtualFunction{BusID: busID})
+-				}
++			if vfs := podVFs[minor]; len(vfs) > 0 {
++				allocation.Extension = &apiext.DeviceAllocationExtension{VirtualFunctions: append([]apiext.VirtualFunction(nil), vfs...)}
+ 			}
+ 			list = append(list, allocation)
+ 		}
+@@ -318,12 +315,25 @@
+ 		delete(n.allocateSet[deviceType], podNamespacedName)
+ 	}
+ 
+-	if vfs := getVFAllocations(allocations); add && vfs != nil {
++	// Preserve per-minor VF identity without constructing and sorting a second set.
++	var vfs map[int][]apiext.VirtualFunction
++	if add {
++		for _, a := range allocations {
++			if a.Extension == nil || len(a.Extension.VirtualFunctions) == 0 {
++				continue
++			}
++			if vfs == nil {
++				vfs = make(map[int][]apiext.VirtualFunction)
++			}
++			vfs[int(a.Minor)] = append([]apiext.VirtualFunction(nil), a.Extension.VirtualFunctions...)
++		}
++	}
++	if vfs != nil {
+ 		if n.allocateSetVFs == nil {
+-			n.allocateSetVFs = make(map[schedulingv1alpha1.DeviceType]map[types.NamespacedName]*VFAllocation)
++			n.allocateSetVFs = make(map[schedulingv1alpha1.DeviceType]map[types.NamespacedName]map[int][]apiext.VirtualFunction)
+ 		}
+ 		if n.allocateSetVFs[deviceType] == nil {
+-			n.allocateSetVFs[deviceType] = make(map[types.NamespacedName]*VFAllocation)
++			n.allocateSetVFs[deviceType] = make(map[types.NamespacedName]map[int][]apiext.VirtualFunction)
+ 		}
+ 		n.allocateSetVFs[deviceType][podNamespacedName] = vfs
+ 	} else {
